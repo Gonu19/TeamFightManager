@@ -153,52 +153,33 @@ public final class SeasonBook {
         Integer loserId = winnerId == null ? null : (Objects.equals(winnerId, match.blueTeamId()) ? match.redTeamId() : match.blueTeamId());
 
         if (!recordsBefore.isEmpty() && !bracket) {
-            Map<Integer, TeamRecord> recordsAfter = new java.util.LinkedHashMap<>(recordsBefore);
-            if (winnerId != null) {
-                TeamRecord winnerRec = recordsAfter.getOrDefault(winnerId, new TeamRecord(0, 0, 0));
-                TeamRecord loserRec = recordsAfter.getOrDefault(loserId, new TeamRecord(0, 0, 0));
-                
-                int blueScore = match.blueScore();
-                int redScore = match.redScore();
-                int setDiffBlue = blueScore - redScore;
-                int setDiffRed = redScore - blueScore;
-                
-                int blueKill = match.blueKill();
-                int redKill = match.redKill();
-                int kdDiffBlue = blueKill - redKill;
-                int kdDiffRed = redKill - blueKill;
+            // 그 날이 <b>다 끝난 뒤</b>의 순위다. 이 경기 하나만 더하면 안 된다 —
+            // 리그는 하루에 여러 경기가 동시에 열리고(실측 4경기), 그 결과가 전부
+            // 순위를 움직인다. 하나만 세면 아무도 확인할 수 없는 가상의 순위가 나오고,
+            // 실제로 저장된 기사 열 쌍 중 여덟 쌍이 다음 기사의 「경기 전」과 어긋났다 (D88).
+            Map<Integer, TeamRecord> recordsAfter = recordsThroughDay(match);
 
-                if (Objects.equals(winnerId, match.blueTeamId())) {
-                    recordsAfter.put(winnerId, new TeamRecord(winnerRec.wins() + 1, winnerRec.setDiff() + setDiffBlue, winnerRec.kdDiff() + kdDiffBlue));
-                    recordsAfter.put(loserId, new TeamRecord(loserRec.wins(), loserRec.setDiff() + setDiffRed, loserRec.kdDiff() + kdDiffRed));
-                } else {
-                    recordsAfter.put(winnerId, new TeamRecord(winnerRec.wins() + 1, winnerRec.setDiff() + setDiffRed, winnerRec.kdDiff() + kdDiffRed));
-                    recordsAfter.put(loserId, new TeamRecord(loserRec.wins(), loserRec.setDiff() + setDiffBlue, loserRec.kdDiff() + kdDiffBlue));
-                }
-            }
             Integer blueRankBefore = rank(recordsBefore, match.blueTeamId());
             Integer redRankBefore = rank(recordsBefore, match.redTeamId());
             Integer blueRankAfter = rank(recordsAfter, match.blueTeamId());
             Integer redRankAfter = rank(recordsAfter, match.redTeamId());
-            int teams = recordsBefore.size();
+            int teams = Math.max(recordsBefore.size(), recordsAfter.size());
 
             if (blueRankBefore != null && redRankBefore != null) {
-                int blueWinsBefore = recordsBefore.containsKey(match.blueTeamId()) ? recordsBefore.get(match.blueTeamId()).wins() : 0;
-                int redWinsBefore = recordsBefore.containsKey(match.redTeamId()) ? recordsBefore.get(match.redTeamId()).wins() : 0;
+                // 승수를 <b>두 시점 다</b> 준다. 전 시점 값만 주고 화살표 뒤에 순위를
+                // 붙이면 모델이 둘을 한 상태로 읽는다 — 실물에서 "Argus는 6승에서
+                // 1위로 도약했으며" 가 나왔다. 이겨서 7승인데도.
+                StringBuilder rankTag = new StringBuilder("순위 — ")
+                        .append(match.day()).append("일차 시작: ")
+                        .append(standing(blue, blueRankBefore, recordsBefore, match.blueTeamId()))
+                        .append(" · ")
+                        .append(standing(red, redRankBefore, recordsBefore, match.redTeamId()));
 
-                // 전·후를 <b>한 태그</b>로 붙인다. 둘로 나누면 태그 두 자리를 쓰는데
-                // 사실은 한 가지 이야기("이 경기가 순위를 어떻게 움직였나")다.
-                // 태그가 늘수록 기사는 그것을 차례로 소개하기 시작한다.
-                StringBuilder rankTag = new StringBuilder("순위: ")
-                        .append(blue).append(' ').append(blueRankBefore).append("위(")
-                        .append(blueWinsBefore).append("승)");
-                if (winnerId != null) {
-                    rankTag.append(" → ").append(blueRankAfter).append('위');
-                }
-                rankTag.append(", ").append(red).append(' ').append(redRankBefore).append("위(")
-                        .append(redWinsBefore).append("승)");
-                if (winnerId != null) {
-                    rankTag.append(" → ").append(redRankAfter).append('위');
+                if (blueRankAfter != null && redRankAfter != null) {
+                    rankTag.append(" / ").append(match.day()).append("일차 종료: ")
+                            .append(standing(blue, blueRankAfter, recordsAfter, match.blueTeamId()))
+                            .append(" · ")
+                            .append(standing(red, redRankAfter, recordsAfter, match.redTeamId()));
                 }
                 rankTag.append(" (").append(teams).append("팀 중");
 
@@ -309,7 +290,7 @@ public final class SeasonBook {
      * <p>무승부는 연속을 <b>끊는다</b>. 이기지도 지지도 않았으므로 연승도 연패도 아니다.
      */
     private int streakBefore(ParsedSchedule match, Integer teamId) {
-        List<ParsedSchedule> earlier = new ArrayList<>(earlierInSameCompetition(match));
+        List<ParsedSchedule> earlier = new ArrayList<>(playedInSameCompetition(match, false));
         earlier.removeIf(other -> !Objects.equals(other.blueTeamId(), teamId)   // 1. 그 팀의 경기만
                 && !Objects.equals(other.redTeamId(), teamId));
         earlier.sort(Comparator.comparing(                                      // 2. 최근 경기가 앞에 오게
@@ -353,12 +334,45 @@ public final class SeasonBook {
         }
     }
 
+    /**
+     * 그 날이 <b>다 끝난 뒤</b>의 성적. 같은 날 치러진 경기를 전부 센다.
+     *
+     * <h2>왜 이 경기 하나만 더하면 안 되나</h2>
+     *
+     * 리그는 하루에 여러 경기가 동시에 열린다 — 8팀이면 하루 4경기다(실측).
+     * 그중 하나만 반영하면 <b>"오늘 이 경기만 열렸다면" 이라는 가상의 순위</b>가 나오고,
+     * 그건 누구도 확인할 수 없다.
+     *
+     * <p>실제로 그렇게 틀렸다: 저장된 기사에서 어떤 기사의 「경기 후」 순위와
+     * <b>바로 다음 기사의 「경기 전」 순위가 열 쌍 중 여덟 쌍 어긋났다.</b>
+     * 그 사이에 그 팀은 경기를 하나도 더 하지 않았는데도.
+     *
+     * <h2>대신 인과를 단정할 수 없어진다</h2>
+     *
+     * 순위가 움직인 이유가 이 경기 하나라고 말할 수 없다. 같은 날 남의 경기가
+     * 움직였을 수도 있다. 그래서 태그는 <b>두 시점의 순위</b>만 말하고,
+     * "이 승리로 1위가 됐다" 는 프롬프트가 금지한다 (D88).
+     */
+    private Map<Integer, TeamRecord> recordsThroughDay(ParsedSchedule match) {
+        return recordsOf(playedInSameCompetition(match, true));
+    }
+
     private Map<Integer, TeamRecord> recordsBefore(ParsedSchedule match) {
+        return recordsOf(playedInSameCompetition(match, false));
+    }
+
+    /**
+     * 매치 목록을 팀별 성적으로 접는다. 승수 → 세트 득실 → 킬 득실 순으로 순위를 가른다.
+     *
+     * <p><b>「경기 전」과 「그 날 종료」가 이 하나를 같이 쓴다.</b> 따로 세면 두 시점이
+     * 다른 규칙으로 매겨질 수 있고, 그러면 화살표 양쪽이 비교 가능한 값이 아니게 된다.
+     */
+    private static Map<Integer, TeamRecord> recordsOf(List<ParsedSchedule> played) {
         Map<Integer, Integer> wins = new java.util.LinkedHashMap<>();
         Map<Integer, Integer> setDiffs = new java.util.LinkedHashMap<>();
         Map<Integer, Integer> kdDiffs = new java.util.LinkedHashMap<>();
 
-        for (ParsedSchedule other : earlierInSameCompetition(match)) {
+        for (ParsedSchedule other : played) {
             Integer winner = other.winnerTeamId();
             for (Integer team : List.of(other.blueTeamId(), other.redTeamId())) {
                 wins.putIfAbsent(team, 0);
@@ -370,16 +384,24 @@ public final class SeasonBook {
             }
             setDiffs.merge(other.blueTeamId(), other.blueScore() - other.redScore(), Integer::sum);
             setDiffs.merge(other.redTeamId(), other.redScore() - other.blueScore(), Integer::sum);
-            
+
             kdDiffs.merge(other.blueTeamId(), other.blueKill() - other.redKill(), Integer::sum);
             kdDiffs.merge(other.redTeamId(), other.redKill() - other.blueKill(), Integer::sum);
         }
-        
+
         Map<Integer, TeamRecord> records = new java.util.LinkedHashMap<>();
         for (Integer team : wins.keySet()) {
             records.put(team, new TeamRecord(wins.get(team), setDiffs.get(team), kdDiffs.get(team)));
         }
         return records;
+    }
+
+    /** 순위표 한 칸 — {@code 팀 3위(5승)}. 두 시점이 같은 모양이라야 비교가 된다. */
+    private static String standing(String label, Integer rank,
+                                   Map<Integer, TeamRecord> records, Integer teamId) {
+        TeamRecord record = records.get(teamId);
+        int wins = record == null ? 0 : record.wins();
+        return label + " " + rank + "위(" + wins + "승)";
     }
 
     /**
@@ -411,7 +433,7 @@ public final class SeasonBook {
 
     private Map<Integer, Integer> playedBefore(ParsedSchedule match) {
         Map<Integer, Integer> played = new java.util.HashMap<>();
-        for (ParsedSchedule other : earlierInSameCompetition(match)) {
+        for (ParsedSchedule other : playedInSameCompetition(match, false)) {
             played.merge(other.blueTeamId(), 1, Integer::sum);
             played.merge(other.redTeamId(), 1, Integer::sum);
         }
@@ -425,20 +447,32 @@ public final class SeasonBook {
      * 같은 날짜의 매치는 <b>넣지 않는다</b>. 같은 날 치러진 경기의 결과를 쓰면
      * 그 매치가 먼저였는지 뒤였는지 알 수 없는데도 안다고 말하는 것이 된다.
      */
-    private List<ParsedSchedule> earlierInSameCompetition(ParsedSchedule match) {
+    private List<ParsedSchedule> playedInSameCompetition(ParsedSchedule match,
+                                                        boolean includeSameDay) {
         if (match.competitionId() == null) {
             return List.of();
         }
         List<ParsedSchedule> out = new ArrayList<>();
         for (ParsedSchedule other : schedules) {
-            if (other == match || !other.isPlayed()) {
+            if (!other.isPlayed()) {
+                continue;
+            }
+            // 이 경기 자신은 「그 날 종료」에만 든다. 「경기 전」에 넣으면 결과를
+            // 미리 아는 것이 되고, 그건 이 클래스가 막으려는 바로 그것이다.
+            if (other == match) {
+                if (includeSameDay) {
+                    out.add(other);
+                }
                 continue;
             }
             if (!Objects.equals(other.competitionId(), match.competitionId())
                     || !Objects.equals(other.season(), match.season())) {
                 continue;
             }
-            if (other.day() != null && match.day() != null && other.day() < match.day()) {
+            if (other.day() == null || match.day() == null) {
+                continue;
+            }
+            if (includeSameDay ? other.day() <= match.day() : other.day() < match.day()) {
                 out.add(other);
             }
         }

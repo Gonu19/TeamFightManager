@@ -22,6 +22,7 @@ class SeasonBookTest {
     private static final int A = 1;
     private static final int B = 2;
     private static final int C = 3;
+    private static final int D = 4;
 
     private static ParsedSchedule match(int season, int day, Integer competition,
                                         int blue, int red, int blueScore, int redScore) {
@@ -239,12 +240,13 @@ class SeasonBookTest {
                 match(2025, 3, LEAGUE, B, C, 2, 0),      // B 1승 → 둘 다 1위
                 target);
 
-        // 순위 태그는 전·후를 한 줄에 담는다. 공동 1위끼리 붙었으므로 이긴 A 는 1위를
-        // 지키고 진 B 는 밀린다 — 그 <b>변화</b>가 보이는 것이 이 태그의 목적이다.
+        // 순위 태그는 <b>두 시점</b>을 한 줄에 담는다. 공동 1위끼리 붙었으므로 이긴 A 는
+        // 1위를 지키고 진 B 는 밀린다 — 그 변화가 보이는 것이 이 태그의 목적이다.
+        // 승수도 두 시점 다 나온다: A 는 시작 1승 · 종료 2승.
         assertThat(new SeasonBook(season).tagsFor(target, NAMES))
-                .anyMatch(t -> t.startsWith("순위:")
-                        && t.contains("에이팀 1위(1승) → 1위")
-                        && t.contains("비팀 1위(1승) → 2위"));
+                .anyMatch(t -> t.startsWith("순위 —")
+                        && t.contains("시작: 에이팀 1위(1승) · 비팀 1위(1승)")
+                        && t.contains("종료: 에이팀 1위(2승) · 비팀 2위(1승)"));
     }
 
     @Test
@@ -323,5 +325,66 @@ class SeasonBookTest {
 
         assertThat(new SeasonBook(season).tagsFor(target, NameBook.ids()))
                 .anyMatch(t -> t.contains("팀 " + A));
+    }
+
+    /**
+     * <b>같은 날 열린 다른 경기가 순위를 움직인다.</b>
+     *
+     * <p>리그는 하루에 여러 경기가 동시에 열린다(실측 8팀 리그에서 하루 4경기).
+     * 「경기 후 순위」를 이 경기 하나만 더해서 내면 <b>"오늘 이 경기만 열렸다면"</b>
+     * 이라는 가상의 순위가 나온다. 실물에서 그렇게 틀렸다 — 어떤 기사의 「경기 후」와
+     * 바로 다음 기사의 「경기 전」이 열 쌍 중 여덟 쌍 어긋났고, 그 사이에 그 팀은
+     * 경기를 하나도 더 하지 않았다.
+     *
+     * <p>이 판에서 B 는 지고도 <b>같은 날 C 가 이겨서</b> 한 계단 더 내려간다.
+     * 이 경기만 세면 B 가 2위로 남는다.
+     */
+    @Test
+    @DisplayName("경기 후 순위는 그 날이 다 끝난 뒤다 — 같은 날 남의 경기도 센다")
+    void tag_afterRankCountsEveryMatchThatDay() {
+        ParsedSchedule target = match(2025, 2, LEAGUE, A, B, 2, 0);   // A 승
+        List<ParsedSchedule> season = List.of(
+                match(2025, 1, LEAGUE, A, C, 2, 0),      // A 1승(+2) · C 0승(-2)
+                match(2025, 1, LEAGUE, B, D, 2, 1),      // B 1승(+1) · D 0승(-1)
+                target,
+                match(2025, 2, LEAGUE, C, D, 2, 0));     // 같은 날 · C 1승(0) · D 0승(-3)
+
+        String tag = new SeasonBook(season).tagsFor(target, NAMES).stream()
+                .filter(t -> t.startsWith("순위"))
+                .findFirst()
+                .orElseThrow();
+
+        // 시작: A 1위(1승) · B 2위(1승)
+        assertThat(tag).contains("2일차 시작: 에이팀 1위(1승) · 비팀 2위(1승)");
+
+        // 종료: A 는 2승으로 1위. B 는 졌고, 같은 날 이긴 C 에게 밀려 3위다.
+        // 이 경기만 세면 B 가 2위로 남는다 — 그게 고치려던 버그다.
+        assertThat(tag).contains("2일차 종료: 에이팀 1위(2승) · 비팀 3위(1승)");
+    }
+
+    /**
+     * 승수를 두 시점 다 준다. 전 시점 값만 주고 화살표 뒤에 순위를 붙이면 모델이
+     * 둘을 한 상태로 읽는다 — 실물에서 <b>"Argus는 6승에서 1위로 도약했으며"</b> 가
+     * 나왔다. 이겨서 7승인데도.
+     */
+    @Test
+    @DisplayName("이긴 팀의 승수가 경기 후에는 하나 늘어 있다")
+    void tag_winnerWinsAreCountedAfterTheMatch() {
+        ParsedSchedule target = match(2025, 2, LEAGUE, A, B, 2, 0);
+        List<ParsedSchedule> season = List.of(
+                match(2025, 1, LEAGUE, A, C, 2, 0),      // A 1승
+                match(2025, 1, LEAGUE, B, D, 2, 0),      // B 1승
+                target,
+                // 넷째 경기가 없으면 "매치 수 = 팀 수 - 1" 이라 브래킷으로 오판된다.
+                // 그러면 순위 태그 자체가 안 나온다 (isBracket).
+                match(2025, 2, LEAGUE, C, D, 2, 0));
+
+        String tag = new SeasonBook(season).tagsFor(target, NAMES).stream()
+                .filter(t -> t.startsWith("순위"))
+                .findFirst()
+                .orElseThrow();
+
+        assertThat(tag).contains("시작: 에이팀 1위(1승)");
+        assertThat(tag).contains("에이팀 1위(2승)");          // 종료 시점에는 2승이다
     }
 }
