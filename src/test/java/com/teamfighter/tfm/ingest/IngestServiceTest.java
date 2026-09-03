@@ -91,6 +91,9 @@ class IngestServiceTest {
     private SaveLoader loader;
 
     @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @Autowired
     private com.teamfighter.tfm.ingest.repository.TeamNameSeedRepository teamNameSeeds;
 
     @Autowired
@@ -635,5 +638,59 @@ class IngestServiceTest {
 
         assertThatThrownBy(() -> ingestService.ingest(malformed))
                 .isInstanceOf(RuntimeException.class);
+    }
+
+    // ------------------------------------------------------------ D87
+
+    /**
+     * <b>시즌이 넘어가면 게임 ID 가 0부터 다시 매겨진다.</b>
+     *
+     * <p>게임은 시즌이 바뀔 때 지난 시즌의 경기를 세이브에서 지우고(D6) 번호를 리셋한다.
+     * 신원이 게임 번호 하나였을 때는 새 시즌의 0번이 지난 시즌의 0번으로 읽혀서
+     * <b>새 시즌 경기가 통째로 버려졌다</b> — 실측에서 시즌 2022 경기 80건이 그렇게
+     * 사라졌고, 적재는 성공으로 기록되고 오류도 안 났다.
+     *
+     * <p>이 테스트는 그 상황을 만든다: 이미 적재된 경기를 <b>지난 시즌으로 돌려놓고</b>
+     * 같은 세이브를 다시 읽는다. 세이브의 경기는 여전히 같은 번호를 갖고 있으므로,
+     * 신원에 시즌이 없으면 하나도 안 들어온다.
+     */
+    @Test
+    @EnabledIf("fixturesExist")
+    @DisplayName("D87 — 시즌이 바뀌면 같은 게임 번호라도 새 경기다")
+    void reload_addsMatches_whenSeasonRolledOverAndIdsRestart() throws Exception {
+        Path file = fixture("slot_638683925954242004.tfm");
+        ingestService.ingest(file);
+
+        SaveSlot slot = slots.findBySlotKey("slot_638683925954242004.tfm").orElseThrow();
+        List<MatchRecord> before = matches.findBySlotIdAndMatchType(slot.getSlotId(), MatchType.OFFICIAL);
+        assertThat(before).isNotEmpty();
+        int countBefore = before.size();
+
+        // 적재된 것을 <b>지난 시즌</b>으로 돌려놓는다. 게임 번호는 그대로 둔다 —
+        // 그게 시즌이 넘어간 뒤의 DB 모습이다.
+        Set<Integer> idsBefore = new HashSet<>();
+        before.forEach(m -> idsBefore.add(m.getSourceGameId()));
+
+        // 엔티티가 아니라 SQL 로 바꾼다. 만들려는 것은 <b>DB 의 상태</b>이지 도메인
+        // 동작이 아니고, 이걸 위해 엔티티에 세터를 늘리면 그 세터가 운영 코드에 남는다.
+        matches.flush();
+        jdbc.update("UPDATE match_record SET season = season - 1 "
+                + "WHERE slot_id = ? AND match_type = 'OFFICIAL'", slot.getSlotId());
+        em.clear();
+
+        // 해시 검사를 거치지 않고 다시 읽는다 — ReingestRunner 가 하는 일과 같다.
+        loader.load(slot, file);
+
+        List<MatchRecord> after = matches.findBySlotIdAndMatchType(slot.getSlotId(), MatchType.OFFICIAL);
+
+        // 같은 번호인데도 시즌이 다르므로 <b>새 경기</b>다. 하나도 안 늘면 그때가 버그다.
+        assertThat(after)
+                .as("시즌이 바뀌었는데 새 경기가 하나도 안 들어왔다 — 신원에 시즌이 빠졌다")
+                .hasSize(countBefore * 2);
+
+        // 지난 시즌 것이 지워지지도 덮이지도 않았다. 그게 이 앱의 존재 이유다 (D6).
+        long previous = after.stream().filter(m -> idsBefore.contains(m.getSourceGameId())).count();
+        assertThat(previous).isEqualTo(countBefore * 2L);       // 양쪽 시즌이 같은 번호를 쓴다
+        assertThat(after.stream().map(MatchRecord::getSeason).distinct().count()).isEqualTo(2);
     }
 }

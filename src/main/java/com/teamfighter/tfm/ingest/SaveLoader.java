@@ -254,9 +254,12 @@ public class SaveLoader {
     private Counts saveGames(SaveSlot slot, List<ParsedGame> games,
                              Map<String, Champion> byCode, PatchAssigner assigner,
                              TeamRegistry teamRegistry) {
-        Map<Integer, MatchRecord> existing = new HashMap<>();
+        // 신원은 <b>시즌 + 게임 ID</b> 다. 게임 ID 하나로 잡으면 시즌이 넘어갈 때
+        // 새 시즌의 0번이 지난 시즌의 0번으로 읽힌다 — 게임이 시즌마다 ID 를 0부터
+        // 다시 매기기 때문이다. 실측으로 시즌 2022 경기 80건이 전부 그렇게 버려졌다 (D87).
+        Map<MatchKey, MatchRecord> existing = new HashMap<>();
         matches.findBySlotIdAndMatchType(slot.getSlotId(), MatchType.OFFICIAL)
-                .forEach(m -> existing.put(m.getSourceGameId(), m));
+                .forEach(m -> existing.put(MatchKey.of(m), m));
 
         Counts counts = new Counts();
         for (ParsedGame g : games) {
@@ -267,7 +270,7 @@ public class SaveLoader {
             if (g.id() == null) {
                 continue;
             }
-            MatchRecord already = existing.get(g.id());
+            MatchRecord already = existing.get(new MatchKey(g.season(), g.id()));
             if (already != null) {
                 if (backfillTeams(already, g, teamRegistry)) {
                     counts.backfilled++;
@@ -349,9 +352,11 @@ public class SaveLoader {
 
     private Counts saveScrims(SaveSlot slot, List<ParsedScrim> scrims, ParsedToday today,
                               Map<String, Champion> byCode, PatchAssigner assigner) {
-        Set<Integer> existing = new HashSet<>();
+        // 스크림에는 세이브가 시점을 안 준다. 워처가 본 게임 내 날짜가 유일한 근거이므로
+        // (D8) 신원의 시즌도 observed_season 이다.
+        Set<MatchKey> existing = new HashSet<>();
         matches.findBySlotIdAndMatchType(slot.getSlotId(), MatchType.SCRIM)
-                .forEach(m -> existing.add(m.getSourceGameId()));
+                .forEach(m -> existing.add(MatchKey.of(m)));
 
         Counts counts = new Counts();
         OffsetDateTime now = OffsetDateTime.now();
@@ -361,7 +366,7 @@ public class SaveLoader {
                 counts.skipped++;                                // 4v4 가 아니다 (D35)
                 continue;
             }
-            if (s.id() == null || existing.contains(s.id())) {
+            if (s.id() == null || existing.contains(new MatchKey(today.season(), s.id()))) {
                 continue;
             }
 

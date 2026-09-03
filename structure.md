@@ -31,6 +31,7 @@ A:\project\TeamFighter\
 │   │   ├─ watcher/                         SaveWatcher · SlotPathResolver · StartupCatchUp · TfmProperties
 │   │   ├─ entity/ · repository/
 │   │   ├─ IngestService · ParticipantMatcher · PatchAssigner
+│   │   ├─ MatchKey                    신원 = 시즌 + 게임번호. 게임이 번호를 리셋한다 (D87)
 │   │   ├─ SlotRegistry · TeamRegistry       슬롯은 실패해도 남고, 팀은 같이 사라진다 (D54)
 │   │   ├─ TeamNaming                     이름 출처 우선순위 — 순수 함수 (D56)
 │   │   ├─ AthleteLoader                  선수 적재 — 스냅샷 갱신 (D58)
@@ -132,7 +133,8 @@ A:\project\TeamFighter\
 │   │   ├─ V11__gallery.sql                batch · post · comment (D71 · D72)
 │   │   ├─ V12__gallery_standalone_and_issues.sql  기사에서 뗀다 · 이슈 (D73)
 │   │   ├─ V13__drop_gallery_issues.sql    이슈를 도로 걷어낸다 (D74)
-│   │   └─ V14__champion_pair_effect.sql   방향 있는 쌍 × 지표 (D63~D65 · D76)
+│   │   ├─ V14__champion_pair_effect.sql   방향 있는 쌍 × 지표 (D63~D65 · D76)
+│   │   └─ V15__match_identity_includes_season.sql  신원 = 시즌 + 게임번호 (D87)
 │   ├─ templates/stats/                    tier.html · champion.html   순위 · 세 묶음 (D77)
 │   ├─ templates/fragments/nav.html         상단 탭 — 두 세계가 만나는 유일한 자리
 │   ├─ templates/fragments/filters.html     커리어 드롭다운 — 셋이 같이 쓴다 (D82)
